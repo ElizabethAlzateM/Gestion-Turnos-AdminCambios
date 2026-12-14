@@ -9,6 +9,7 @@ Original file is located at
 
 #!pip install streamlit
 #!pip install st-gsheets-connection
+
 import datetime
 import pandas as pd
 import streamlit as st
@@ -49,6 +50,21 @@ VIERNES_FESTIVOS = {
     datetime.date(2027, 12, 24),
     datetime.date(2027, 12, 31),
     datetime.date(2028, 4, 14),
+}
+
+# Traslados especiales de fin de año 2026:
+# Los viernes festivos 25-Dic-2026 y 01-Ene-2027 se trasladan a los jueves 24-Dic-2026 y 31-Dic-2026 (hasta las 2:00 p.m.)
+TRASLADOS_FESTIVOS_2026 = {
+    datetime.date(2026, 12, 25): (
+        datetime.date(2026, 12, 24),
+        "Jueves",
+        "Turno trasladado (24-Dic hasta las 2:00 p.m. por festivo 25-Dic)",
+    ),
+    datetime.date(2027, 1, 1): (
+        datetime.date(2026, 12, 31),
+        "Jueves",
+        "Turno trasladado (31-Dic hasta las 2:00 p.m. por festivo 01-Ene)",
+    ),
 }
 
 MESES_ESPANOL = {
@@ -220,11 +236,15 @@ def generar_calendario_equitativo(fecha_base, semanas_a_calcular=72):
         num_semana = (viernes_actual - datetime.date(viernes_actual.year, 1, 1)).days // 7 + 1
         semana_str = f"Semana {num_semana}"
 
-        # 1. Manejo de festivos
-        if viernes_actual in VIERNES_FESTIVOS:
+        # Verificar si este viernes festivo tiene traslado especial en 2026 (25-Dic -> 24-Dic, 01-Ene -> 31-Dic)
+        es_traslado_2026 = viernes_actual in TRASLADOS_FESTIVOS_2026
+
+        # 1. Manejo de festivos normales (sin traslado)
+        if viernes_actual in VIERNES_FESTIVOS and not es_traslado_2026:
             calendario.append({
                 "Semana": semana_str,
                 "Fecha_Obj": viernes_actual,
+                "Dia_Semana": "Viernes",
                 "Fecha": formatear_fecha_espanol(viernes_actual),
                 "Usuario": "FESTIVO (Sin disponibilidad)",
                 "Detalle": "No laborable",
@@ -232,18 +252,30 @@ def generar_calendario_equitativo(fecha_base, semanas_a_calcular=72):
             viernes_actual += datetime.timedelta(weeks=1)
             continue
 
+        # Determinar fecha efectiva de cobertura y etiquetas si es traslado de fin de año 2026
+        if es_traslado_2026:
+            fecha_efectiva, dia_efectivo, detalle_base = TRASLADOS_FESTIVOS_2026[viernes_actual]
+        else:
+            fecha_efectiva = viernes_actual
+            dia_efectivo = "Viernes"
+            detalle_base = "Turno Normal"
+
         usuario_asignado = None
-        motivo_asignacion = "Turno Normal"
+        motivo_asignacion = detalle_base
 
         # 2. Atender cola de compensaciones (omitiendo empleados retirados)
         for u in list(cola_deudas):
-            if not esta_activo(u, viernes_actual):
+            if not esta_activo(u, fecha_efectiva):
                 cola_deudas.remove(u)
                 continue
-            if esta_libre(u, viernes_actual):
+            if esta_libre(u, fecha_efectiva):
                 usuario_asignado = u
                 cola_deudas.remove(u)
-                motivo_asignacion = "Compensación de turno pendiente"
+                motivo_asignacion = (
+                    f"Compensación pendiente - {detalle_base}"
+                    if es_traslado_2026
+                    else "Compensación de turno pendiente"
+                )
                 break
 
         # 3. Asignación por ruleta equitativa omitiendo inactivos
@@ -255,10 +287,10 @@ def generar_calendario_equitativo(fecha_base, semanas_a_calcular=72):
                 idx_ruleta = (idx_ruleta + 1) % len(USUARIOS_INICIALES)
                 intentos += 1
 
-                if not esta_activo(candidato, viernes_actual):
+                if not esta_activo(candidato, fecha_efectiva):
                     continue
 
-                if esta_libre(candidato, viernes_actual):
+                if esta_libre(candidato, fecha_efectiva):
                     usuario_asignado = candidato
                     break
                 else:
@@ -267,8 +299,9 @@ def generar_calendario_equitativo(fecha_base, semanas_a_calcular=72):
 
         calendario.append({
             "Semana": semana_str,
-            "Fecha_Obj": viernes_actual,
-            "Fecha": formatear_fecha_espanol(viernes_actual),
+            "Fecha_Obj": fecha_efectiva,
+            "Dia_Semana": dia_efectivo,
+            "Fecha": formatear_fecha_espanol(fecha_efectiva),
             "Usuario": usuario_asignado if usuario_asignado else "Sin asignar",
             "Detalle": motivo_asignacion,
         })
@@ -414,12 +447,13 @@ with tab_proyeccion:
     for i, turno in enumerate(turnos_a_mostrar):
         with cols[i]:
             clase = clases[i] if i < len(clases) else "card-next"
+            dia_lbl = turno.get("Dia_Semana", "Viernes")
             st.markdown(
                 f"""
             <div class="turno-card {clase}">
                 <div class="turno-label">{etiquetas[i]}</div>
                 <div class="turno-usuario">{turno['Usuario']}</div>
-                <div class="turno-fecha">Viernes {turno['Fecha']}</div>
+                <div class="turno-fecha">{dia_lbl} {turno['Fecha']}</div>
             </div>
             """,
                 unsafe_allow_html=True,
